@@ -85,10 +85,13 @@ func TestPubSubShard(t *testing.T) {
 				// note: when cluster enabled, shard channels in single command must belong to the same slot
 				// reference: https://redis.io/commands/ssubscribe
 				_, err = pubsub.Receive(ctx)
-				require.EqualError(t, err, "CROSSSLOT Keys in request don't hash to the same slot")
+				require.EqualError(t, err, "CROSSSLOT Attempted to access keys that don't hash to the same slot")
 			}
 
-			err = pubsub.SUnsubscribe(ctx, "multichannel3{tag1}", "multichannel4{tag2}", "multichannel5{tag2}")
+			// channels in one command must belong to the same slot in cluster mode
+			err = pubsub.SUnsubscribe(ctx, "multichannel3{tag1}")
+			require.Nil(t, err)
+			err = pubsub.SUnsubscribe(ctx, "multichannel4{tag2}", "multichannel5{tag2}")
 			require.Nil(t, err)
 			if c == rdb {
 				require.EqualValues(t, 4, receiveType(t, pubsub, &redis.Subscription{}).Count)
@@ -115,7 +118,7 @@ func TestPubSubShard(t *testing.T) {
 			pubsub := c.SSubscribe(ctx)
 			defer pubsub.Close()
 
-			err := pubsub.SUnsubscribe(ctx, "foo", "bar")
+			err := pubsub.SUnsubscribe(ctx, "foo{tag}", "bar{tag}")
 			require.Nil(t, err)
 			require.EqualValues(t, 0, receiveType(t, pubsub, &redis.Subscription{}).Count)
 			require.EqualValues(t, 0, receiveType(t, pubsub, &redis.Subscription{}).Count)
@@ -161,4 +164,54 @@ func TestPubSubShard(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestPubSubShardClusterRedirect(t *testing.T) {
+	ctx := context.Background()
+
+	var srvs []*util.KvrocksServer
+	var clients []*redis.Client
+	ids := []string{
+		"XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX",
+		"YYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYYY",
+		"ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ",
+	}
+	for _, id := range ids {
+		srv := util.StartServer(t, map[string]string{"cluster-enabled": "yes"})
+		t.Cleanup(srv.Close)
+		c := srv.NewClient()
+		t.Cleanup(func() { require.NoError(t, c.Close()) })
+		require.NoError(t, c.Do(ctx, "clusterx", "SETNODEID", id).Err())
+		srvs = append(srvs, srv)
+		clients = append(clients, c)
+	}
+
+	// two masters, and a replica of the second one
+	nodes := fmt.Sprintf("%s %s %d master - 0-8191\n%s %s %d master - 8192-16383\n%s %s %d slave %s",
+		ids[0], srvs[0].Host(), srvs[0].Port(),
+		ids[1], srvs[1].Host(), srvs[1].Port(),
+		ids[2], srvs[2].Host(), srvs[2].Port(), ids[1])
+	for _, c := range clients {
+		require.NoError(t, c.Do(ctx, "clusterx", "SETNODES", nodes, "1").Err())
+	}
+
+	// channel "a" is in slot 15495, served by the second master
+	require.ErrorContains(t, clients[0].Do(ctx, "ssubscribe", "a").Err(), "MOVED 15495")
+
+	require.ErrorContains(t, clients[0].Do(ctx, "sunsubscribe", "a").Err(), "MOVED 15495")
+	// without channels there is no slot to check
+	require.NoError(t, clients[0].Do(ctx, "sunsubscribe").Err())
+
+	for _, c := range clients[1:] {
+		pubsub := c.SSubscribe(ctx, "a")
+		msg, err := pubsub.Receive(ctx)
+		require.NoError(t, err)
+		require.IsType(t, &redis.Subscription{}, msg)
+
+		require.NoError(t, pubsub.SUnsubscribe(ctx, "a"))
+		msg, err = pubsub.Receive(ctx)
+		require.NoError(t, err)
+		require.Equal(t, "sunsubscribe", msg.(*redis.Subscription).Kind)
+		require.NoError(t, pubsub.Close())
+	}
 }

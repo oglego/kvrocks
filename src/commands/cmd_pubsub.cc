@@ -151,12 +151,8 @@ class CommandSSubscribe : public Commander {
   Status Execute([[maybe_unused]] engine::Context &ctx, Server *srv, Connection *conn, std::string *output) override {
     uint16_t slot = 0;
     if (srv->GetConfig()->cluster_enabled) {
+      // All channels are in the same slot, which the cluster check has verified
       slot = GetSlotIdFromKey(args_[1]);
-      for (unsigned int i = 2; i < args_.size(); i++) {
-        if (GetSlotIdFromKey(args_[i]) != slot) {
-          return {Status::RedisCrossSlot, "Keys in request don't hash to the same slot"};
-        }
-      }
     }
 
     for (unsigned int i = 1; i < args_.size(); i++) {
@@ -258,8 +254,8 @@ REDIS_REGISTER_COMMANDS(Pubsub, MakeCmdAttr<CommandPublish>("publish", 3, "read-
                         MakeCmdAttr<CommandUnSubscribe>("unsubscribe", -1, "read-only no-multi no-script", NO_KEY),
                         MakeCmdAttr<CommandPSubscribe>("psubscribe", -2, "read-only no-multi no-script", NO_KEY),
                         MakeCmdAttr<CommandPUnSubscribe>("punsubscribe", -1, "read-only no-multi no-script", NO_KEY),
-                        MakeCmdAttr<CommandSSubscribe>("ssubscribe", -2, "read-only no-multi no-script", NO_KEY),
-                        MakeCmdAttr<CommandSUnSubscribe>("sunsubscribe", -1, "read-only no-multi no-script", NO_KEY),
+                        MakeCmdAttr<CommandSSubscribe>("ssubscribe", -2, "read-only no-multi no-script", 1, -1, 1),
+                        MakeCmdAttr<CommandSUnSubscribe>("sunsubscribe", -1, "read-only no-multi no-script", 1, -1, 1),
                         MakeCmdAttr<CommandPubSub>("pubsub", -2, "read-only no-script", NO_KEY), )
 
 }  // namespace redis

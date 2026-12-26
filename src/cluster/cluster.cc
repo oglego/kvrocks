@@ -1015,7 +1015,9 @@ Status Cluster::CanExecByMySelf(const redis::CommandAttributes *attributes, cons
 
   if (myself_ && myself_->role == kClusterSlave && !(flags & redis::kCmdWrite) &&
       nodes_.find(myself_->master_id) != nodes_.end() && nodes_[myself_->master_id] == slots_nodes_[slot] &&
-      conn->IsFlagEnabled(redis::Connection::kReadOnly)) {
+      // Like Redis, replicas accept shard (un)subscriptions without READONLY
+      (conn->IsFlagEnabled(redis::Connection::kReadOnly) || attributes->name == "ssubscribe" ||
+       attributes->name == "sunsubscribe")) {
     return Status::OK();  // My master is serving this slot
   }
 
