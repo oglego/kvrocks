@@ -21,6 +21,7 @@
 #include <cstdint>
 
 #include "commander.h"
+#include "commands/command_parser.h"
 #include "commands/ttl_util.h"
 #include "error_constants.h"
 #include "server/redis_reply.h"
@@ -198,9 +199,35 @@ class CommandExists : public Commander {
   }
 };
 
+StatusOr<ExpireCondition> ParseExpireCondition(const std::vector<std::string> &args) {
+  ExpireCondition condition;
+  CommandParser parser(args, 3);
+  while (parser.Good()) {
+    if (parser.EatEqICase("nx")) {
+      condition.nx = true;
+    } else if (parser.EatEqICase("xx")) {
+      condition.xx = true;
+    } else if (parser.EatEqICase("gt")) {
+      condition.gt = true;
+    } else if (parser.EatEqICase("lt")) {
+      condition.lt = true;
+    } else {
+      return {Status::RedisParseErr, "Unsupported option " + GET_OR_RET(parser.TakeStr())};
+    }
+  }
+  if (condition.nx && (condition.xx || condition.gt || condition.lt)) {
+    return {Status::RedisParseErr, "NX and XX, GT or LT options at the same time are not compatible"};
+  }
+  if (condition.gt && condition.lt) {
+    return {Status::RedisParseErr, "GT and LT options at the same time are not compatible"};
+  }
+  return condition;
+}
+
 class CommandExpire : public Commander {
  public:
   Status Parse(const std::vector<std::string> &args) override {
+    condition_ = GET_OR_RET(ParseExpireCondition(args));
     ttl_ = GET_OR_RET(ParseInt<int64_t>(args[2], 10));
     return Status::OK();
   }
@@ -208,7 +235,7 @@ class CommandExpire : public Commander {
   Status Execute(engine::Context &ctx, Server *srv, Connection *conn, std::string *output) override {
     redis::Database redis(srv->storage, conn->GetNamespace());
 
-    auto s = redis.Expire(ctx, args_[1], ttl_ * 1000 + util::GetTimeStampMS());
+    auto s = redis.Expire(ctx, args_[1], ttl_ * 1000 + util::GetTimeStampMS(), condition_);
     if (s.ok()) {
       *output = redis::Integer(1);
     } else {
@@ -218,12 +245,14 @@ class CommandExpire : public Commander {
   }
 
  private:
+  ExpireCondition condition_;
   uint64_t ttl_ = 0;
 };
 
 class CommandPExpire : public Commander {
  public:
   Status Parse(const std::vector<std::string> &args) override {
+    condition_ = GET_OR_RET(ParseExpireCondition(args));
     seconds_ = GET_OR_RET(ParseInt<int64_t>(args[2], 10)) + util::GetTimeStampMS();
     return Status::OK();
   }
@@ -231,7 +260,7 @@ class CommandPExpire : public Commander {
   Status Execute(engine::Context &ctx, Server *srv, Connection *conn, std::string *output) override {
     redis::Database redis(srv->storage, conn->GetNamespace());
 
-    auto s = redis.Expire(ctx, args_[1], seconds_);
+    auto s = redis.Expire(ctx, args_[1], seconds_, condition_);
     if (s.ok()) {
       *output = redis::Integer(1);
     } else {
@@ -241,12 +270,14 @@ class CommandPExpire : public Commander {
   }
 
  private:
+  ExpireCondition condition_;
   uint64_t seconds_ = 0;
 };
 
 class CommandExpireAt : public Commander {
  public:
   Status Parse(const std::vector<std::string> &args) override {
+    condition_ = GET_OR_RET(ParseExpireCondition(args));
     auto parse_result = ParseInt<int64_t>(args[2], 10);
     if (!parse_result) {
       return {Status::RedisParseErr, errValueNotInteger};
@@ -260,7 +291,7 @@ class CommandExpireAt : public Commander {
   Status Execute(engine::Context &ctx, Server *srv, Connection *conn, std::string *output) override {
     redis::Database redis(srv->storage, conn->GetNamespace());
 
-    auto s = redis.Expire(ctx, args_[1], timestamp_ * 1000);
+    auto s = redis.Expire(ctx, args_[1], timestamp_ * 1000, condition_);
     if (s.ok()) {
       *output = redis::Integer(1);
     } else {
@@ -270,12 +301,14 @@ class CommandExpireAt : public Commander {
   }
 
  private:
+  ExpireCondition condition_;
   uint64_t timestamp_ = 0;
 };
 
 class CommandPExpireAt : public Commander {
  public:
   Status Parse(const std::vector<std::string> &args) override {
+    condition_ = GET_OR_RET(ParseExpireCondition(args));
     auto parse_result = ParseInt<int64_t>(args[2], 10);
     if (!parse_result) {
       return {Status::RedisParseErr, errValueNotInteger};
@@ -283,13 +316,13 @@ class CommandPExpireAt : public Commander {
 
     timestamp_ = *parse_result;
 
-    return Commander::Parse(args);
+    return Status::OK();
   }
 
   Status Execute(engine::Context &ctx, Server *srv, Connection *conn, std::string *output) override {
     redis::Database redis(srv->storage, conn->GetNamespace());
 
-    auto s = redis.Expire(ctx, args_[1], timestamp_);
+    auto s = redis.Expire(ctx, args_[1], timestamp_, condition_);
     if (s.ok()) {
       *output = redis::Integer(1);
     } else {
@@ -299,6 +332,7 @@ class CommandPExpireAt : public Commander {
   }
 
  private:
+  ExpireCondition condition_;
   uint64_t timestamp_ = 0;
 };
 
@@ -648,10 +682,10 @@ REDIS_REGISTER_COMMANDS(Key, MakeCmdAttr<CommandTTL>("ttl", 2, "read-only", 1, 1
                         MakeCmdAttr<CommandObject>("object", 3, "read-only", 2, 2, 1),
                         MakeCmdAttr<CommandExists>("exists", -2, "read-only", 1, -1, 1),
                         MakeCmdAttr<CommandPersist>("persist", 2, "write", 1, 1, 1),
-                        MakeCmdAttr<CommandExpire>("expire", 3, "write", 1, 1, 1),
-                        MakeCmdAttr<CommandPExpire>("pexpire", 3, "write", 1, 1, 1),
-                        MakeCmdAttr<CommandExpireAt>("expireat", 3, "write", 1, 1, 1),
-                        MakeCmdAttr<CommandPExpireAt>("pexpireat", 3, "write", 1, 1, 1),
+                        MakeCmdAttr<CommandExpire>("expire", -3, "write", 1, 1, 1),
+                        MakeCmdAttr<CommandPExpire>("pexpire", -3, "write", 1, 1, 1),
+                        MakeCmdAttr<CommandExpireAt>("expireat", -3, "write", 1, 1, 1),
+                        MakeCmdAttr<CommandPExpireAt>("pexpireat", -3, "write", 1, 1, 1),
                         MakeCmdAttr<CommandExpireTime>("expiretime", 2, "read-only", 1, 1, 1),
                         MakeCmdAttr<CommandPExpireTime>("pexpiretime", 2, "read-only", 1, 1, 1),
                         MakeCmdAttr<CommandDel>("del", -2, "write no-dbsize-check", 1, -1, 1),

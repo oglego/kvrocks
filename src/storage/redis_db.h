@@ -66,6 +66,15 @@ struct RedisSortObject {
   static bool SortCompare(const RedisSortObject &a, const RedisSortObject &b, const SortArgument &args);
 };
 
+/// Conditions of the NX, XX, GT and LT options of the EXPIRE command family.
+/// A key without TTL is treated as having an infinite TTL by GT and LT.
+struct ExpireCondition {
+  bool nx = false;
+  bool xx = false;
+  bool gt = false;
+  bool lt = false;
+};
+
 /// Database is a wrapper of underlying storage engine, it provides
 /// some common operations for redis commands.
 class Database {
@@ -108,7 +117,8 @@ class Database {
   /// \param ns_key The key with namespace of the metadata.
   /// \param bytes The output raw metadata.
   [[nodiscard]] rocksdb::Status GetRawMetadata(engine::Context &ctx, const Slice &ns_key, std::string *bytes);
-  [[nodiscard]] rocksdb::Status Expire(engine::Context &ctx, const Slice &user_key, uint64_t timestamp);
+  [[nodiscard]] rocksdb::Status Expire(engine::Context &ctx, const Slice &user_key, uint64_t timestamp,
+                                       const ExpireCondition &condition = {});
   [[nodiscard]] rocksdb::Status Del(engine::Context &ctx, const Slice &user_key);
   [[nodiscard]] rocksdb::Status MDel(engine::Context &ctx, const std::vector<Slice> &keys, uint64_t *deleted_cnt);
   [[nodiscard]] rocksdb::Status Exists(engine::Context &ctx, const std::vector<Slice> &keys, uint32_t *ret);

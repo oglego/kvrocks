@@ -269,3 +269,71 @@ func TestExpire(t *testing.T) {
 	})
 
 }
+
+func TestExpireOptions(t *testing.T) {
+	srv := util.StartServer(t, map[string]string{})
+	defer srv.Close()
+
+	ctx := context.Background()
+	rdb := srv.NewClient()
+	defer func() { require.NoError(t, rdb.Close()) }()
+
+	const base = int64(4000000000)
+	commands := []struct {
+		name string
+		arg  func(offset int64) int64
+	}{
+		{"EXPIRE", func(offset int64) int64 { return 1000 + offset }},
+		{"PEXPIRE", func(offset int64) int64 { return (1000 + offset) * 1000 }},
+		{"EXPIREAT", func(offset int64) int64 { return base + offset }},
+		{"PEXPIREAT", func(offset int64) int64 { return (base + offset) * 1000 }},
+	}
+
+	for _, c := range commands {
+		t.Run(c.name+" with NX, XX, GT and LT", func(t *testing.T) {
+			require.NoError(t, rdb.Set(ctx, "k", "v", 0).Err())
+			run := func(offset int64, options ...interface{}) int64 {
+				args := append([]interface{}{c.name, "k", c.arg(offset)}, options...)
+				n, err := rdb.Do(ctx, args...).Int64()
+				require.NoError(t, err)
+				return n
+			}
+
+			// a key without TTL counts as infinite
+			require.EqualValues(t, 0, run(0, "XX"))
+			require.EqualValues(t, 0, run(0, "GT"))
+			require.EqualValues(t, -1, rdb.Do(ctx, "TTL", "k").Val())
+			require.EqualValues(t, 1, run(0, "LT"))
+			require.NoError(t, rdb.Persist(ctx, "k").Err())
+			require.EqualValues(t, 1, run(0, "nx"))
+
+			require.EqualValues(t, 0, run(100, "NX"))
+			require.EqualValues(t, 1, run(100, "XX"))
+			require.EqualValues(t, 0, run(50, "GT"))
+			require.EqualValues(t, 1, run(200, "GT"))
+			require.EqualValues(t, 0, run(300, "LT"))
+			require.EqualValues(t, 1, run(100, "LT"))
+			require.EqualValues(t, 1, run(200, "XX", "GT"))
+			require.EqualValues(t, 1, run(100, "XX", "LT"))
+		})
+	}
+
+	t.Run("EXPIRE options on a missing key", func(t *testing.T) {
+		require.NoError(t, rdb.Del(ctx, "missing").Err())
+		for _, option := range []string{"NX", "XX", "GT", "LT"} {
+			require.EqualValues(t, 0, rdb.Do(ctx, "EXPIRE", "missing", 10, option).Val())
+		}
+	})
+
+	t.Run("EXPIREAT with a negative timestamp and GT", func(t *testing.T) {
+		require.NoError(t, rdb.Set(ctx, "k", "v", time.Hour).Err())
+		require.EqualValues(t, 0, rdb.Do(ctx, "EXPIREAT", "k", -10, "GT").Val())
+		require.EqualValues(t, 1, rdb.Exists(ctx, "k").Val())
+	})
+
+	t.Run("EXPIRE with invalid options", func(t *testing.T) {
+		require.ErrorContains(t, rdb.Do(ctx, "EXPIRE", "k", 10, "FOO").Err(), "Unsupported option FOO")
+		require.ErrorContains(t, rdb.Do(ctx, "EXPIRE", "k", 10, "NX", "XX").Err(), "not compatible")
+		require.ErrorContains(t, rdb.Do(ctx, "EXPIRE", "k", 10, "GT", "LT").Err(), "not compatible")
+	})
+}

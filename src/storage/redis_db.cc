@@ -105,7 +105,8 @@ rocksdb::Status Database::GetRawMetadata(engine::Context &ctx, const Slice &ns_k
   return storage_->Get(ctx, ctx.GetReadOptions(), metadata_cf_handle_, ns_key, bytes);
 }
 
-rocksdb::Status Database::Expire(engine::Context &ctx, const Slice &user_key, uint64_t timestamp) {
+rocksdb::Status Database::Expire(engine::Context &ctx, const Slice &user_key, uint64_t timestamp,
+                                 const ExpireCondition &condition) {
   std::string ns_key = AppendNamespacePrefix(user_key);
 
   std::string value;
@@ -121,6 +122,15 @@ rocksdb::Status Database::Expire(engine::Context &ctx, const Slice &user_key, ui
   }
   if (!metadata.IsEmptyableType() && metadata.size == 0) {
     return rocksdb::Status::NotFound("no elements");
+  }
+  bool persistent = metadata.expire == 0;
+  // Compare as signed values since a timestamp before the epoch wraps around
+  auto new_expire = static_cast<int64_t>(timestamp);
+  auto old_expire = static_cast<int64_t>(metadata.expire);
+  if ((condition.nx && !persistent) || (condition.xx && persistent) ||
+      (condition.gt && (persistent || new_expire <= old_expire)) ||
+      (condition.lt && !persistent && new_expire >= old_expire)) {
+    return rocksdb::Status::InvalidArgument("expire condition not met");
   }
   if (metadata.expire == timestamp) return rocksdb::Status::OK();
 
